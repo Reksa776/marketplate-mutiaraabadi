@@ -18,7 +18,7 @@ import { NextResponse } from "next/server";
 import { auth } from "@/auth";
 import { getWhatsAppService } from "@/lib/whatsapp/service";
 
-export async function POST() {
+export async function POST(request: Request) {
     try {
         // ==========================================
         // AUTH CHECK
@@ -50,9 +50,10 @@ export async function POST() {
         // ==========================================
         const service = getWhatsAppService();
         const currentStatus = service.getStatus();
+        const freshQr = new URL(request.url).searchParams.get("freshQr") === "1";
 
         if (
-            currentStatus.status === "CONNECTED"
+            currentStatus.status === "CONNECTED" && !freshQr
         ) {
             return NextResponse.json({
                 success: true,
@@ -66,22 +67,24 @@ export async function POST() {
             });
         }
 
-        // Initiate connection (non-blocking)
-        // Fire-and-forget — don't await
-        service.connect().catch((err) => {
-            console.error(
-                "[WHATSAPP] Connect error:",
-                err
-            );
-        });
+        if (freshQr) {
+            await service.connectWithFreshQr();
+        } else {
+            // Initiate a regular connection without holding the request open.
+            service.connect().catch((err) => {
+                console.error("[WHATSAPP] Connect error:", err);
+            });
+        }
 
         // Return immediately
+        const status = service.getStatus();
         return NextResponse.json({
             success: true,
-            message:
-                "WhatsApp connection started",
+            message: freshQr
+                ? "Pairing QR baru sedang disiapkan."
+                : "WhatsApp connection started",
             data: {
-                status: "CONNECTING",
+                status: status.status,
             },
         });
     } catch (error) {

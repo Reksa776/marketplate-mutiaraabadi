@@ -224,26 +224,16 @@ export default function WhatsAppDashboard() {
         setQr(null);
 
         try {
-            const disconnectResponse = await fetch("/api/admin/whatsapp/disconnect", {
+            const response = await fetch("/api/admin/whatsapp/connect?freshQr=1", {
                 method: "POST",
                 credentials: "include",
                 cache: "no-store",
             });
-            const disconnectData = await disconnectResponse.json();
-            if (!disconnectResponse.ok || !disconnectData.success) {
-                throw new Error(disconnectData.message || "Sesi WhatsApp gagal direset.");
+            const data = await response.json();
+            if (!response.ok || !data.success) {
+                throw new Error(data.message || "QR baru gagal dibuat.");
             }
-
-            const connectResponse = await fetch("/api/admin/whatsapp/connect", {
-                method: "POST",
-                credentials: "include",
-                cache: "no-store",
-            });
-            const connectData = await connectResponse.json();
-            if (!connectResponse.ok || !connectData.success) {
-                throw new Error(connectData.message || "QR baru gagal dibuat.");
-            }
-            await fetchStatus();
+            await Promise.all([fetchStatus(), fetchQr()]);
         } catch (error) {
             setActionError(error instanceof Error ? error.message : "QR baru gagal dibuat.");
         } finally {

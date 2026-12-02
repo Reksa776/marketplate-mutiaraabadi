@@ -268,6 +268,45 @@ class WhatsAppService {
         await this.initialize();
     }
 
+    /** Cancel every pending reconnect and start a brand-new QR pairing. */
+    async connectWithFreshQr(): Promise<void> {
+        this.manuallyDisconnected = true;
+        this.connectionGeneration++;
+
+        if (this.reconnectTimer) {
+            clearTimeout(this.reconnectTimer);
+            this.reconnectTimer = null;
+        }
+        this.clearConnectWatchdog();
+        this.clearStableConnectionTimer();
+
+        const oldSocket = this.socket;
+        this.socket = null;
+        this.initializing = false;
+        this.currentQr = null;
+        this.phoneNumber = null;
+        this.connectedAt = null;
+        this.status = "DISCONNECTED";
+        this.lastError = null;
+        this.reconnectAttempts = 0;
+
+        try {
+            oldSocket?.end(undefined);
+        } catch {
+            // The old socket is fenced and cannot restart this session.
+        }
+
+        const authCleared = this.clearAuthState();
+        if (!authCleared) {
+            this.status = "ERROR";
+            this.lastError = "Sesi WhatsApp lama gagal dihapus. Periksa izin akses folder WHATSAPP_AUTH_DIR di server, lalu coba buat QR lagi.";
+            return;
+        }
+
+        this.manuallyDisconnected = false;
+        await this.initialize();
+    }
+
     // ==========================================
     // BOOTSTRAP CONNECT (SERVER STARTUP)
     // ==========================================
@@ -968,11 +1007,11 @@ class WhatsAppService {
     // Called on: manual disconnect, loggedOut from phone.
     // NOT called on: shutdown, temporary reconnect.
 
-    private clearAuthState(): void {
+    private clearAuthState(): boolean {
         const resolvedAuthDir = path.resolve(this.authDir);
 
         if (!fs.existsSync(resolvedAuthDir)) {
-            return;
+            return true;
         }
 
         try {
@@ -981,8 +1020,10 @@ class WhatsAppService {
                 force: true,
             });
             console.log("[WHATSAPP] Auth state cleared");
+            return true;
         } catch (error) {
             console.error("[WHATSAPP] Failed to clear auth state:", error);
+            return false;
         }
     }
 }
