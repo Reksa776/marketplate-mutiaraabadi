@@ -99,6 +99,7 @@ const DEFAULT_PERSISTENT_AUTH_DIR = "/var/lib/marketplate/whatsapp-auth";
 const MAX_RECONNECT_ATTEMPTS = 5;
 const RECONNECT_BASE_DELAY_MS = 2000;
 const RECONNECT_MAX_DELAY_MS = 60000;
+const CONNECT_RESPONSE_TIMEOUT_MS = 45_000;
 
 /**
  * How a `connection: "close"` event is treated. PURE.
@@ -109,20 +110,28 @@ const RECONNECT_MAX_DELAY_MS = 60000;
  *   REPLACED— another device/session took over this account. Retrying
  *             would fight that device, so the service stops and reports
  *             it honestly.
+ *   FATAL   — invalid credentials, forbidden access, or device mismatch.
+ *             Stop retrying and keep auth for an explicit reset.
  *   RETRY   — transient (network loss, timeout, restart required,
- *             unavailable service, bad session, unknown codes). Safe to
- *             reconnect with the SAVED auth, bounded by
- *             MAX_RECONNECT_ATTEMPTS — auth is never deleted here.
+ *             unavailable service, unknown codes). Safe to reconnect
+ *             with the SAVED auth, bounded by MAX_RECONNECT_ATTEMPTS.
  */
 export function classifyConnectionClose(
     statusCode: number | undefined
-): "LOGOUT" | "REPLACED" | "RETRY" {
+): "LOGOUT" | "REPLACED" | "FATAL" | "RETRY" {
     if (statusCode === DisconnectReason.loggedOut) {
         return "LOGOUT";
     }
 
     if (statusCode === DisconnectReason.connectionReplaced) {
         return "REPLACED";
+    }
+
+    // These usually indicate invalid/corrupt credentials or an account
+    // that is not allowed to connect. Retrying the same state cannot fix
+    // them and previously made the dashboard look like it was looping.
+    if ([403, 411, 500].includes(Number(statusCode))) {
+        return "FATAL";
     }
 
     return "RETRY";
@@ -161,6 +170,7 @@ class WhatsAppService {
     // --- Reconnect ---
     private reconnectAttempts: number = 0;
     private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    private connectWatchdog: ReturnType<typeof setTimeout> | null = null;
 
     // --- QR ---
     private currentQr: string | null = null;
@@ -246,6 +256,7 @@ class WhatsAppService {
             clearTimeout(this.reconnectTimer);
             this.reconnectTimer = null;
         }
+        this.clearConnectWatchdog();
 
         this.socket = null;
         this.initializing = false;
@@ -293,6 +304,7 @@ class WhatsAppService {
             clearTimeout(this.reconnectTimer);
             this.reconnectTimer = null;
         }
+        this.clearConnectWatchdog();
 
         this.reconnectAttempts = 0;
 
@@ -324,10 +336,14 @@ class WhatsAppService {
     async disconnect(): Promise<void> {
         this.manuallyDisconnected = true;
 
+        // Fence pending auth loads and late socket events before closing.
+        this.connectionGeneration++;
+
         if (this.reconnectTimer) {
             clearTimeout(this.reconnectTimer);
             this.reconnectTimer = null;
         }
+        this.clearConnectWatchdog();
 
         if (this.socket) {
             try {
@@ -528,11 +544,13 @@ class WhatsAppService {
         }
 
         this.manuallyDisconnected = true;
+        this.connectionGeneration++;
 
         if (this.reconnectTimer) {
             clearTimeout(this.reconnectTimer);
             this.reconnectTimer = null;
         }
+        this.clearConnectWatchdog();
 
         if (this.socket) {
             try {
@@ -607,6 +625,34 @@ class WhatsAppService {
 
             this.socket.ev.on("creds.update", saveCreds);
 
+            // A broken/stalled websocket may never emit `open`, `close`
+            // or a QR event. Do not leave the UI in CONNECTING forever.
+            this.clearConnectWatchdog();
+            this.connectWatchdog = setTimeout(() => {
+                if (
+                    generation !== this.connectionGeneration ||
+                    this.status !== "CONNECTING" ||
+                    this.currentQr
+                ) return;
+
+                this.connectWatchdog = null;
+                this.lastDisconnectedAt = new Date();
+                this.lastError = "WhatsApp tidak merespons saat menghubungkan. Periksa jaringan server lalu coba sambungkan kembali.";
+                this.status = "ERROR";
+                this.initializing = false;
+                const staleSocket = this.socket;
+                this.socket = null;
+                // Fence any late events before closing this socket.
+                this.connectionGeneration++;
+                try {
+                    staleSocket?.end(new Error("WhatsApp connection timed out"));
+                } catch {
+                    // The timed-out socket is already unusable.
+                }
+                console.error("[WHATSAPP] Connection timed out before QR/open event");
+            }, CONNECT_RESPONSE_TIMEOUT_MS);
+            this.connectWatchdog.unref?.();
+
             /*
              * ==========================================
              * INCOMING MESSAGES → AUTO-REPLY BOT
@@ -631,6 +677,7 @@ class WhatsAppService {
             console.log("[WHATSAPP] Connecting...");
         } catch (error) {
             this.initializing = false;
+            this.clearConnectWatchdog();
 
             if (generation !== this.connectionGeneration) {
                 return;
@@ -700,6 +747,7 @@ class WhatsAppService {
 
         // --- QR received ---
         if (qr) {
+            this.clearConnectWatchdog();
             console.log("[WHATSAPP] QR received");
             this.status = "CONNECTING";
             this.currentQr = qr;
@@ -711,6 +759,8 @@ class WhatsAppService {
 
         // --- Connection closed ---
         if (connection === "close") {
+            this.clearConnectWatchdog();
+            this.currentQr = null;
             const statusCode = (lastDisconnect?.error as Boom)?.output
                 ?.statusCode;
 
@@ -727,7 +777,18 @@ class WhatsAppService {
                 this.lastError =
                     "Connection replaced by another device";
                 this.socket = null;
+                this.initializing = false;
                 console.log("[WHATSAPP] Connection replaced by another device");
+            } else if (outcome === "FATAL") {
+                this.status = "ERROR";
+                this.socket = null;
+                this.initializing = false;
+                this.lastError = statusCode === 403
+                    ? "WhatsApp menolak koneksi (403). Coba reset sesi dan tautkan ulang dengan QR."
+                    : statusCode === 411
+                      ? "Versi/perangkat WhatsApp tidak cocok (411). Perbarui WhatsApp lalu tautkan ulang."
+                      : "Sesi WhatsApp tidak valid atau rusak. Reset sesi dan tautkan ulang dengan QR.";
+                console.error(`[WHATSAPP] Non-retryable connection failure (${statusCode ?? "unknown"})`);
             } else {
                 // Temporary failure — reconnect
                 this.scheduleReconnect(generation);
@@ -741,6 +802,7 @@ class WhatsAppService {
             }
 
             this.status = "CONNECTED";
+            this.clearConnectWatchdog();
             this.currentQr = null;
             this.connectedAt = new Date();
             this.lastDisconnectedAt = null;
@@ -815,6 +877,7 @@ class WhatsAppService {
             this.status = "ERROR";
             this.lastError = `Max reconnect attempts (${MAX_RECONNECT_ATTEMPTS}) reached`;
             this.socket = null;
+            this.currentQr = null;
             console.error(
                 `[WHATSAPP] Max reconnect attempts reached (${MAX_RECONNECT_ATTEMPTS})`
             );
@@ -822,6 +885,7 @@ class WhatsAppService {
         }
 
         this.status = "RECONNECTING";
+        this.currentQr = null;
         this.reconnectAttempts++;
 
         const delay = Math.min(
@@ -839,6 +903,7 @@ class WhatsAppService {
         }
 
         this.reconnectTimer = setTimeout(async () => {
+            this.reconnectTimer = null;
             if (
                 this.manuallyDisconnected ||
                 generation !== this.connectionGeneration
@@ -850,6 +915,13 @@ class WhatsAppService {
             this.initializing = false;
             await this.initialize();
         }, delay);
+    }
+
+    private clearConnectWatchdog(): void {
+        if (this.connectWatchdog) {
+            clearTimeout(this.connectWatchdog);
+            this.connectWatchdog = null;
+        }
     }
 
     // ==========================================

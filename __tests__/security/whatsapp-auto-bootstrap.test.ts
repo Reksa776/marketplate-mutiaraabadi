@@ -326,11 +326,14 @@ describe("bootstrap decision (pure)", () => {
         expect(isAutoConnectDisabled({})).toBe(false);
     });
 
-    test("disconnect classification keeps transient != logout", () => {
+    test("disconnect classification separates logout, fatal sessions, and transient failures", () => {
         expect(classifyConnectionClose(401)).toBe("LOGOUT");
         expect(classifyConnectionClose(440)).toBe("REPLACED");
+        for (const code of [403, 411, 500]) {
+            expect(classifyConnectionClose(code)).toBe("FATAL");
+        }
 
-        for (const code of [428, 408, 515, 500, 503, 0, undefined]) {
+        for (const code of [428, 408, 515, 503, 0, undefined]) {
             expect(classifyConnectionClose(code)).toBe("RETRY");
         }
     });
