@@ -100,6 +100,7 @@ const MAX_RECONNECT_ATTEMPTS = 5;
 const RECONNECT_BASE_DELAY_MS = 2000;
 const RECONNECT_MAX_DELAY_MS = 60000;
 const CONNECT_RESPONSE_TIMEOUT_MS = 45_000;
+const STABLE_CONNECTION_WINDOW_MS = 60_000;
 
 /**
  * How a `connection: "close"` event is treated. PURE.
@@ -171,6 +172,7 @@ class WhatsAppService {
     private reconnectAttempts: number = 0;
     private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     private connectWatchdog: ReturnType<typeof setTimeout> | null = null;
+    private stableConnectionTimer: ReturnType<typeof setTimeout> | null = null;
 
     // --- QR ---
     private currentQr: string | null = null;
@@ -257,6 +259,7 @@ class WhatsAppService {
             this.reconnectTimer = null;
         }
         this.clearConnectWatchdog();
+        this.clearStableConnectionTimer();
 
         this.socket = null;
         this.initializing = false;
@@ -305,6 +308,7 @@ class WhatsAppService {
             this.reconnectTimer = null;
         }
         this.clearConnectWatchdog();
+        this.clearStableConnectionTimer();
 
         this.reconnectAttempts = 0;
 
@@ -344,6 +348,7 @@ class WhatsAppService {
             this.reconnectTimer = null;
         }
         this.clearConnectWatchdog();
+        this.clearStableConnectionTimer();
 
         if (this.socket) {
             try {
@@ -551,6 +556,7 @@ class WhatsAppService {
             this.reconnectTimer = null;
         }
         this.clearConnectWatchdog();
+        this.clearStableConnectionTimer();
 
         if (this.socket) {
             try {
@@ -678,6 +684,7 @@ class WhatsAppService {
         } catch (error) {
             this.initializing = false;
             this.clearConnectWatchdog();
+            this.clearStableConnectionTimer();
 
             if (generation !== this.connectionGeneration) {
                 return;
@@ -760,9 +767,17 @@ class WhatsAppService {
         // --- Connection closed ---
         if (connection === "close") {
             this.clearConnectWatchdog();
+            this.clearStableConnectionTimer();
             this.currentQr = null;
             const statusCode = (lastDisconnect?.error as Boom)?.output
                 ?.statusCode;
+            const closeMessage = lastDisconnect?.error instanceof Error
+                ? lastDisconnect.error.message
+                : "unknown error";
+
+            console.warn(
+                `[WHATSAPP] Connection closed (code: ${statusCode ?? "unknown"}, reason: ${closeMessage})`
+            );
 
             this.lastDisconnectedAt = new Date();
 
@@ -806,8 +821,22 @@ class WhatsAppService {
             this.currentQr = null;
             this.connectedAt = new Date();
             this.lastDisconnectedAt = null;
-            this.reconnectAttempts = 0;
             this.lastError = null;
+
+            // Do not reset the retry budget on a short-lived `open` event.
+            // Flapping sessions must eventually stop instead of retrying forever.
+            this.clearStableConnectionTimer();
+            this.stableConnectionTimer = setTimeout(() => {
+                this.stableConnectionTimer = null;
+                if (
+                    generation === this.connectionGeneration &&
+                    this.status === "CONNECTED"
+                ) {
+                    this.reconnectAttempts = 0;
+                    console.log("[WHATSAPP] Connection stable; retry counter reset");
+                }
+            }, STABLE_CONNECTION_WINDOW_MS);
+            this.stableConnectionTimer.unref?.();
 
             console.log("[WHATSAPP] Connected successfully");
 
@@ -921,6 +950,13 @@ class WhatsAppService {
         if (this.connectWatchdog) {
             clearTimeout(this.connectWatchdog);
             this.connectWatchdog = null;
+        }
+    }
+
+    private clearStableConnectionTimer(): void {
+        if (this.stableConnectionTimer) {
+            clearTimeout(this.stableConnectionTimer);
+            this.stableConnectionTimer = null;
         }
     }
 
