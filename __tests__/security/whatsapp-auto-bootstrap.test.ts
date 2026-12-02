@@ -329,7 +329,7 @@ describe("bootstrap decision (pure)", () => {
     test("disconnect classification separates logout, fatal sessions, and transient failures", () => {
         expect(classifyConnectionClose(401)).toBe("LOGOUT");
         expect(classifyConnectionClose(440)).toBe("REPLACED");
-        for (const code of [403, 411, 500]) {
+        for (const code of [403, 411, 428, 500]) {
             expect(classifyConnectionClose(code)).toBe("FATAL");
         }
 

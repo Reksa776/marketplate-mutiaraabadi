@@ -131,7 +131,7 @@ export function classifyConnectionClose(
     // These usually indicate invalid/corrupt credentials or an account
     // that is not allowed to connect. Retrying the same state cannot fix
     // them and previously made the dashboard look like it was looping.
-    if ([403, 411, 500].includes(Number(statusCode))) {
+    if ([403, 411, 428, 500].includes(Number(statusCode))) {
         return "FATAL";
     }
 
@@ -842,10 +842,12 @@ class WhatsAppService {
                 this.socket = null;
                 this.initializing = false;
                 this.lastError = statusCode === 403
-                    ? "WhatsApp menolak koneksi (403). Coba reset sesi dan tautkan ulang dengan QR."
+                    ? "WhatsApp menolak koneksi (403). Periksa status akun dan tautkan ulang dengan QR."
                     : statusCode === 411
                       ? "Versi/perangkat WhatsApp tidak cocok (411). Perbarui WhatsApp lalu tautkan ulang."
-                      : "Sesi WhatsApp tidak valid atau rusak. Reset sesi dan tautkan ulang dengan QR.";
+                      : statusCode === 428
+                        ? "WhatsApp menolak handshake koneksi (428). Reconnect otomatis dihentikan; perbarui service ke build terbaru lalu coba QR lagi."
+                        : "Sesi WhatsApp tidak valid atau rusak. Reset sesi dan tautkan ulang dengan QR.";
                 console.error(`[WHATSAPP] Non-retryable connection failure (${statusCode ?? "unknown"})`);
             } else {
                 // Temporary failure — reconnect
