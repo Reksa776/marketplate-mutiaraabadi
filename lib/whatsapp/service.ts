@@ -658,7 +658,11 @@ class WhatsAppService {
 
             this.socket = makeWASocket({
                 auth: state,
-                browser: Browsers.windows("Toko Admin"),
+                // WhatsApp currently rejects the legacy Windows Desktop
+                // sub-platform used by Browsers.windows() before it emits
+                // a QR (428). The server runs on Linux, so advertise a
+                // standard Chrome web client identity instead.
+                browser: Browsers.ubuntu("Chrome"),
                 printQRInTerminal: false,
                 syncFullHistory: false,
                 markOnlineOnConnect: false,
