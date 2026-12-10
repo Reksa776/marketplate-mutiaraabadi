@@ -83,6 +83,18 @@ export function promoVisitorHashFromCookieHeader(header: string | null | undefin
     }
 }
 
+export function promoDeviceKeyFromCookieHeader(header: string | null | undefined): string | null {
+    if (!header) return null;
+    const prefix = `${PROMO_DEVICE_COOKIE}=`;
+    const entry = header.split(";").map((part) => part.trim()).find((part) => part.startsWith(prefix));
+    if (!entry) return null;
+    try {
+        return decodeURIComponent(entry.slice(prefix.length)) || null;
+    } catch {
+        return null;
+    }
+}
+
 export function isPromoActive(
     promo: { isActive: boolean; startAt: Date; endAt: Date },
     now = new Date()

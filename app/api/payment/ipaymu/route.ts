@@ -17,7 +17,7 @@ import {
 } from "@/lib/rate-limit";
 import { readOrderAttribution } from "@/lib/analytics/attribution-server";
 import { buildGuestIdentityKey } from "@/lib/guest-identity";
-import { PROMO_DEVICE_COOKIE, promoVisitorHashFromCookieHeader } from "@/lib/promo-claim";
+import { promoDeviceKeyFromCookieHeader, promoVisitorHashFromCookieHeader } from "@/lib/promo-claim";
 import { issueGuestOrderAccessCookie } from "@/lib/guest-order-access";
 import {
     hashCartToken,
@@ -381,7 +381,7 @@ export async function POST(request: Request) {
             promoClaimVisitorKeyHash:
                 promoVisitorHashFromCookieHeader(request.headers.get("cookie")),
             promoClaimIp: getClientIp(request) === "untrusted" ? null : getClientIp(request),
-            promoClaimDeviceKey: request.cookies.get(PROMO_DEVICE_COOKIE)?.value ?? null,
+            promoClaimDeviceKey: promoDeviceKeyFromCookieHeader(request.headers.get("cookie")),
 
             customerEmail:
                 session?.user?.email ?? null,
