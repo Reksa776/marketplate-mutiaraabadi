@@ -20,6 +20,7 @@ import { readOrderAttribution } from "@/lib/analytics/attribution-server";
 import { buildGuestIdentityKey } from "@/lib/guest-identity";
 import {
     isPromoActive,
+    PROMO_DEVICE_COOKIE,
     promoQuotaDate,
     promoVisitorHashFromCookieHeader,
 } from "@/lib/promo-claim";
@@ -784,6 +785,8 @@ export async function POST(
                 guestIdentityKey: guestIdentity,
                 promoClaimVisitorKeyHash:
                     promoVisitorHashFromCookieHeader(request.headers.get("cookie")),
+                promoClaimIp: getClientIp(request) === "untrusted" ? null : getClientIp(request),
+                promoClaimDeviceKey: request.cookies.get(PROMO_DEVICE_COOKIE)?.value ?? null,
                 customerEmail:
                     user?.email ?? null,
                 idempotencyKey,

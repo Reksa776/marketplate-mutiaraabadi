@@ -6,9 +6,6 @@ import {
     claimDailyPromo,
     hashPromoVisitorKey,
     isPromoActive,
-    normalizePromoName,
-    normalizePromoPhone,
-    promoDeviceHash,
     PROMO_VISITOR_COOKIE,
     PROMO_DEVICE_COOKIE,
     promoQuotaDate,
@@ -52,7 +49,6 @@ export async function GET(
         randomBytes(32).toString("base64url");
     const visitorKeyHash = hashPromoVisitorKey(visitorKey);
     const quotaDate = promoQuotaDate();
-    const deviceKeyHash = promoDeviceHash(deviceKey, quotaDate)!;
     const promo = await prisma.promoLanding.findUnique({
         where: { slug },
         include: {
@@ -141,28 +137,9 @@ export async function POST(
     }
 
     const { slug } = await params;
-    let body: unknown;
-    try {
-        body = await request.json();
-    } catch {
-        return NextResponse.json({ success: false, message: "Isi nama dan nomor telepon dengan benar." }, { status: 400 });
-    }
-    const name = normalizePromoName((body as { name?: unknown })?.name);
-    const phone = normalizePromoPhone((body as { phone?: unknown })?.phone);
-    if (!name || !phone) {
-        return NextResponse.json({ success: false, message: "Nama (2–100 karakter) dan nomor telepon (8–15 digit) wajib diisi." }, { status: 400 });
-    }
-    const deviceKey = request.cookies.get(PROMO_DEVICE_COOKIE)?.value;
-    if (!deviceKey) {
-        return NextResponse.json({ success: false, message: "Muat ulang halaman promo lalu coba lagi." }, { status: 428 });
-    }
     const result = await claimDailyPromo({
         slug,
         visitorKeyHash: hashPromoVisitorKey(visitorKey),
-        name,
-        phone,
-        ip: getClientIp(request) === "untrusted" ? null : getClientIp(request),
-        deviceKeyHash: promoDeviceHash(deviceKey)!,
     });
 
     if (result.status === "NOT_FOUND") {

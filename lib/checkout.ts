@@ -16,7 +16,7 @@ import {
     resolveBatchPrices,
     resolveOrderCampaignId,
 } from "./marketing/batch-pricing";
-import { promoQuotaDate } from "./promo-claim";
+import { promoClaimIdentityHashes, promoQuotaDate } from "./promo-claim";
 import {
     calculateShippingDiscount,
     reserveShippingDiscountUsage,
@@ -236,6 +236,9 @@ export type CreateCheckoutInput = {
 
     /** Hashed promo-claim visitor cookie; only the server may supply it. */
     promoClaimVisitorKeyHash?: string | null;
+    /** Trusted server-observed promo abuse signals; never accepted from the client body. */
+    promoClaimIp?: string | null;
+    promoClaimDeviceKey?: string | null;
 
     /**
      * Hashed guest identity (normalized email + phone) used for the
@@ -294,6 +297,72 @@ export type CreateCheckoutInput = {
      */
     attribution?: OrderAttributionInput;
 };
+
+async function bindPromoClaimToOrder(
+    tx: Prisma.TransactionClient,
+    input: {
+        promoId: number;
+        quotaDate: Date;
+        visitorKeyHash: string;
+        orderId: number;
+        recipientName: string;
+        phone: string;
+        ip: string | null;
+        deviceKey: string | null;
+    }
+) {
+    const claim = await tx.promoClaim.findUnique({
+        where: {
+            promoId_quotaDate_visitorKeyHash: {
+                promoId: input.promoId,
+                quotaDate: input.quotaDate,
+                visitorKeyHash: input.visitorKeyHash,
+            },
+        },
+        select: { id: true },
+    });
+    if (!claim) throw new Error("Klaim promo tidak ditemukan. Klaim ulang sebelum membuat pesanan.");
+
+    const hashes = promoClaimIdentityHashes({
+        name: input.recipientName,
+        phone: input.phone,
+        ip: input.ip,
+        deviceKey: input.deviceKey,
+        quotaDate: input.quotaDate,
+    });
+    const duplicate = await tx.promoClaim.findFirst({
+        where: {
+            promoId: input.promoId,
+            quotaDate: input.quotaDate,
+            id: { not: claim.id },
+            OR: [
+                { nameHash: hashes.nameHash },
+                { phoneHash: hashes.phoneHash },
+                ...(hashes.ipHash ? [{ ipHash: hashes.ipHash }] : []),
+                ...(hashes.deviceKeyHash ? [{ deviceKeyHash: hashes.deviceKeyHash }] : []),
+            ],
+        },
+        select: { id: true },
+    });
+    if (duplicate) {
+        throw new Error("Promo ini hanya bisa dipakai satu kali per hari untuk nama, nomor telepon, IP, atau perangkat yang sama.");
+    }
+
+    try {
+        const consumed = await tx.promoClaim.updateMany({
+            where: { id: claim.id, checkoutOrderId: null },
+            data: { ...hashes, checkoutOrderId: input.orderId },
+        });
+        if (consumed.count !== 1) {
+            throw new Error("Klaim promo ini sudah digunakan untuk checkout.");
+        }
+    } catch (error) {
+        if ((error as { code?: string })?.code === "P2002") {
+            throw new Error("Promo ini hanya bisa dipakai satu kali per hari untuk nama, nomor telepon, IP, atau perangkat yang sama.");
+        }
+        throw error;
+    }
+}
 
 export type CreatedCheckout = {
     order: any;
@@ -2757,21 +2826,19 @@ export async function createCheckoutOrder(
                     },
                 });
 
-            // Consume this visitor's fallback claim atomically with order
-            // creation so concurrent submissions cannot reuse the discount.
+            // Bind the claim to checkout identity and consume it in the
+            // same transaction as order creation.
             if (fallbackPromoContext) {
-                const consumedClaim = await tx.promoClaim.updateMany({
-                    where: {
-                        promoId: fallbackPromoContext.id,
-                        quotaDate: fallbackPromoContext.quotaDate,
-                        visitorKeyHash: fallbackPromoContext.visitorKeyHash,
-                        checkoutOrderId: null,
-                    },
-                    data: { checkoutOrderId: order.id },
+                await bindPromoClaimToOrder(tx, {
+                    promoId: fallbackPromoContext.id,
+                    quotaDate: fallbackPromoContext.quotaDate,
+                    visitorKeyHash: fallbackPromoContext.visitorKeyHash,
+                    orderId: order.id,
+                    recipientName: address.recipientName,
+                    phone: address.phone,
+                    ip: input.promoClaimIp ?? null,
+                    deviceKey: input.promoClaimDeviceKey ?? null,
                 });
-                if (consumedClaim.count !== 1) {
-                    throw new Error("Klaim voucher 50% sudah digunakan untuk checkout.");
-                }
             }
 
             // Reserve the daily quota only after the non-COD order has
@@ -2803,18 +2870,16 @@ export async function createCheckoutOrder(
                     if (reserved.count !== 1) {
                         throw new Error("Kuota promo hari ini sudah habis.");
                     }
-                    const claim = await tx.promoClaim.updateMany({
-                        where: {
-                            promoId,
-                            quotaDate,
-                            visitorKeyHash: input.promoClaimVisitorKeyHash,
-                            checkoutOrderId: null,
-                        },
-                        data: { checkoutOrderId: order.id },
+                    await bindPromoClaimToOrder(tx, {
+                        promoId,
+                        quotaDate,
+                        visitorKeyHash: input.promoClaimVisitorKeyHash,
+                        orderId: order.id,
+                        recipientName: address.recipientName,
+                        phone: address.phone,
+                        ip: input.promoClaimIp ?? null,
+                        deviceKey: input.promoClaimDeviceKey ?? null,
                     });
-                    if (claim.count !== 1) {
-                        throw new Error("Klaim promo ini sudah digunakan untuk checkout.");
-                    }
                 }
             }
 

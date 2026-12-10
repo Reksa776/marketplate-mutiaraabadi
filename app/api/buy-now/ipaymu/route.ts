@@ -17,7 +17,7 @@ import {
 import { getAppOrigin } from "@/lib/app-origin";
 import { readOrderAttribution } from "@/lib/analytics/attribution-server";
 import { buildGuestIdentityKey } from "@/lib/guest-identity";
-import { promoVisitorHashFromCookieHeader } from "@/lib/promo-claim";
+import { PROMO_DEVICE_COOKIE, promoVisitorHashFromCookieHeader } from "@/lib/promo-claim";
 import { issueGuestOrderAccessCookie } from "@/lib/guest-order-access";
 import {
     hashCartToken,
@@ -376,6 +376,8 @@ export async function POST(
                 guestIdentityKey: guestIdentity,
                 promoClaimVisitorKeyHash:
                     promoVisitorHashFromCookieHeader(request.headers.get("cookie")),
+                promoClaimIp: getClientIp(request) === "untrusted" ? null : getClientIp(request),
+                promoClaimDeviceKey: request.cookies.get(PROMO_DEVICE_COOKIE)?.value ?? null,
                 customerEmail:
                     user?.email ?? null,
                 idempotencyKey,
@@ -698,6 +700,10 @@ export async function POST(
                     detail: error.suggestion,
                 }
             );
+        }
+
+        if (error instanceof Error && error.message.startsWith("Promo ini hanya bisa dipakai satu kali")) {
+            return jsonError(error.message, 409);
         }
 
         const message =

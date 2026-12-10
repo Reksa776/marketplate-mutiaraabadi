@@ -27,10 +27,6 @@ export function hashPromoVisitorKey(key: string): string {
     return createHash("sha256").update(key).digest("hex");
 }
 
-export function promoDeviceHash(value: string | null | undefined, quotaDate = promoQuotaDate()): string | null {
-    return value ? hashDailyPromoIdentity(value, quotaDate) : null;
-}
-
 export function normalizePromoName(value: unknown): string | null {
     if (typeof value !== "string") return null;
     const normalized = value.normalize("NFKC").trim().replace(/\s+/g, " ").toLocaleLowerCase("id-ID");
@@ -42,6 +38,26 @@ export function normalizePromoPhone(value: unknown): string | null {
     let digits = value.replace(/\D/g, "");
     if (digits.startsWith("62")) digits = `0${digits.slice(2)}`;
     return digits.length >= 8 && digits.length <= 15 ? digits : null;
+}
+
+export function promoClaimIdentityHashes(input: {
+    name: unknown;
+    phone: unknown;
+    ip: string | null;
+    deviceKey: string | null;
+    quotaDate: Date;
+}) {
+    const name = normalizePromoName(input.name);
+    const phone = normalizePromoPhone(input.phone);
+    if (!name || !phone) {
+        throw new Error("Nama penerima dan nomor telepon checkout wajib diisi untuk menggunakan promo.");
+    }
+    return {
+        nameHash: hashDailyPromoIdentity(name, input.quotaDate),
+        phoneHash: hashDailyPromoIdentity(phone, input.quotaDate),
+        ipHash: input.ip ? hashDailyPromoIdentity(input.ip, input.quotaDate) : null,
+        deviceKeyHash: input.deviceKey ? hashDailyPromoIdentity(input.deviceKey, input.quotaDate) : null,
+    };
 }
 
 function hashDailyPromoIdentity(value: string, quotaDate: Date): string {
@@ -82,17 +98,10 @@ export type PromoClaimResult =
 export async function claimDailyPromo(input: {
     slug: string;
     visitorKeyHash: string;
-    name: string;
-    phone: string;
-    ip: string | null;
-    deviceKeyHash: string;
     now?: Date;
 }): Promise<PromoClaimResult> {
     const now = input.now ?? new Date();
     const quotaDate = promoQuotaDate(now);
-    const nameHash = hashDailyPromoIdentity(input.name, quotaDate);
-    const phoneHash = hashDailyPromoIdentity(input.phone, quotaDate);
-    const ipHash = input.ip ? hashDailyPromoIdentity(input.ip, quotaDate) : null;
 
     try {
         return await prisma.$transaction(async (tx) => {
@@ -109,17 +118,13 @@ export async function claimDailyPromo(input: {
                 return { status: "INACTIVE" };
             }
 
-            const priorClaim = await tx.promoClaim.findFirst({
+            const priorClaim = await tx.promoClaim.findUnique({
                 where: {
-                    promoId: promo.id,
-                    quotaDate,
-                    OR: [
-                        { visitorKeyHash: input.visitorKeyHash },
-                        { nameHash },
-                        { phoneHash },
-                        { deviceKeyHash: input.deviceKeyHash },
-                        ...(ipHash ? [{ ipHash }] : []),
-                    ],
+                    promoId_quotaDate_visitorKeyHash: {
+                        promoId: promo.id,
+                        quotaDate,
+                        visitorKeyHash: input.visitorKeyHash,
+                    },
                 },
             });
 
@@ -132,10 +137,6 @@ export async function claimDailyPromo(input: {
                     promoId: promo.id,
                     quotaDate,
                     visitorKeyHash: input.visitorKeyHash,
-                    nameHash,
-                    phoneHash,
-                    ipHash,
-                    deviceKeyHash: input.deviceKeyHash,
                 },
             });
 
@@ -152,17 +153,13 @@ export async function claimDailyPromo(input: {
                 select: { id: true },
             });
             if (!promo) return { status: "NOT_FOUND" };
-            const priorClaim = await prisma.promoClaim.findFirst({
+            const priorClaim = await prisma.promoClaim.findUnique({
                 where: {
-                    promoId: promo.id,
-                    quotaDate,
-                    OR: [
-                        { visitorKeyHash: input.visitorKeyHash },
-                        { nameHash },
-                        { phoneHash },
-                        { deviceKeyHash: input.deviceKeyHash },
-                        ...(ipHash ? [{ ipHash }] : []),
-                    ],
+                    promoId_quotaDate_visitorKeyHash: {
+                        promoId: promo.id,
+                        quotaDate,
+                        visitorKeyHash: input.visitorKeyHash,
+                    },
                 },
             });
             if (priorClaim) {
