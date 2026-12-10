@@ -43,6 +43,8 @@ export default function PromoClaimPage({
     const [loading, setLoading] = useState(true);
     const [claiming, setClaiming] = useState(false);
     const [error, setError] = useState("");
+    const [customerName, setCustomerName] = useState("");
+    const [customerPhone, setCustomerPhone] = useState("");
     const fireworksCanvasRef = useRef<HTMLCanvasElement>(null);
 
     const refresh = useCallback(async () => {
@@ -203,10 +205,10 @@ export default function PromoClaimPage({
             const response = await fetch(`/api/promos/${encodeURIComponent(slug)}/claim`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: "{}",
+                body: JSON.stringify({ name: customerName, phone: customerPhone }),
             });
             const result = await response.json();
-            if (response.status === 409 || response.status === 410) {
+            if (response.status === 410) {
                 await refresh();
                 return;
             }
@@ -277,8 +279,16 @@ export default function PromoClaimPage({
                         <h2 className="mt-2 text-xl font-bold text-gray-800">{title}</h2>
                         {description && <p className="mx-auto mt-3 max-w-md text-sm leading-6 text-gray-600">{description}</p>}
                         {product && <ProductPriceCard product={product} />}
-                        <p className="mt-5 text-sm text-gray-500">Klaim voucher untuk mengaktifkan harga spesial di halaman produk.</p>
-                        <button type="button" disabled={claiming || !status?.claimable} onClick={() => void claim()} className="mt-6 inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-rose-600 px-6 text-sm font-bold text-white transition hover:bg-rose-700 disabled:cursor-wait disabled:opacity-60">
+                        <p className="mt-5 text-sm text-gray-500">Satu klaim per hari untuk setiap nama, nomor telepon, alamat IP, dan browser/perangkat.</p>
+                        <div className="mt-5 space-y-3 text-left">
+                            <label className="block text-sm font-semibold text-gray-700">Nama
+                                <input required minLength={2} maxLength={100} autoComplete="name" value={customerName} onChange={(event) => setCustomerName(event.target.value)} className="mt-1 h-11 w-full rounded-lg border border-gray-300 px-3 font-normal" />
+                            </label>
+                            <label className="block text-sm font-semibold text-gray-700">Nomor telepon
+                                <input required inputMode="tel" autoComplete="tel" minLength={8} maxLength={20} value={customerPhone} onChange={(event) => setCustomerPhone(event.target.value)} className="mt-1 h-11 w-full rounded-lg border border-gray-300 px-3 font-normal" />
+                            </label>
+                        </div>
+                        <button type="button" disabled={claiming || !status?.claimable || !customerName.trim() || !customerPhone.trim()} onClick={() => void claim()} className="mt-6 inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-rose-600 px-6 text-sm font-bold text-white transition hover:bg-rose-700 disabled:cursor-wait disabled:opacity-60">
                             <FiGift /> {claiming ? "Mengaktifkan voucher..." : "Klaim Voucher"}
                         </button>
                     </>

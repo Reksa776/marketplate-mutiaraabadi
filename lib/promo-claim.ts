@@ -1,8 +1,9 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { prisma } from "@/lib/prisma";
 
 const PROMO_TIME_ZONE = "Asia/Jakarta";
 export const PROMO_VISITOR_COOKIE = "promo_claim_visitor";
+export const PROMO_DEVICE_COOKIE = "promo_claim_device";
 
 export function promoQuotaDate(now = new Date()): Date {
     const parts = new Intl.DateTimeFormat("en-CA", {
@@ -24,6 +25,30 @@ export function promoQuotaDate(now = new Date()): Date {
 
 export function hashPromoVisitorKey(key: string): string {
     return createHash("sha256").update(key).digest("hex");
+}
+
+export function promoDeviceHash(value: string | null | undefined, quotaDate = promoQuotaDate()): string | null {
+    return value ? hashDailyPromoIdentity(value, quotaDate) : null;
+}
+
+export function normalizePromoName(value: unknown): string | null {
+    if (typeof value !== "string") return null;
+    const normalized = value.normalize("NFKC").trim().replace(/\s+/g, " ").toLocaleLowerCase("id-ID");
+    return normalized.length >= 2 && normalized.length <= 100 ? normalized : null;
+}
+
+export function normalizePromoPhone(value: unknown): string | null {
+    if (typeof value !== "string") return null;
+    let digits = value.replace(/\D/g, "");
+    if (digits.startsWith("62")) digits = `0${digits.slice(2)}`;
+    return digits.length >= 8 && digits.length <= 15 ? digits : null;
+}
+
+function hashDailyPromoIdentity(value: string, quotaDate: Date): string {
+    const secret = process.env.AUTH_SECRET;
+    if (!secret) throw new Error("AUTH_SECRET harus diatur untuk mengaktifkan pembatasan promo.");
+    const date = quotaDate.toISOString().slice(0, 10);
+    return createHmac("sha256", secret).update(`${date}:${value}`).digest("hex");
 }
 
 export function promoVisitorHashFromCookieValue(value: string | null | undefined): string | null {
@@ -51,15 +76,23 @@ export function isPromoActive(
 
 export type PromoClaimResult =
     | { status: "CLAIMED"; alreadyClaimed: boolean }
+    | { status: "DUPLICATE" }
     | { status: "NOT_FOUND" | "INACTIVE" };
 
 export async function claimDailyPromo(input: {
     slug: string;
     visitorKeyHash: string;
+    name: string;
+    phone: string;
+    ip: string | null;
+    deviceKeyHash: string;
     now?: Date;
 }): Promise<PromoClaimResult> {
     const now = input.now ?? new Date();
     const quotaDate = promoQuotaDate(now);
+    const nameHash = hashDailyPromoIdentity(input.name, quotaDate);
+    const phoneHash = hashDailyPromoIdentity(input.phone, quotaDate);
+    const ipHash = input.ip ? hashDailyPromoIdentity(input.ip, quotaDate) : null;
 
     try {
         return await prisma.$transaction(async (tx) => {
@@ -76,21 +109,22 @@ export async function claimDailyPromo(input: {
                 return { status: "INACTIVE" };
             }
 
-            const priorClaim = await tx.promoClaim.findUnique({
+            const priorClaim = await tx.promoClaim.findFirst({
                 where: {
-                    promoId_quotaDate_visitorKeyHash: {
-                        promoId: promo.id,
-                        quotaDate,
-                        visitorKeyHash: input.visitorKeyHash,
-                    },
+                    promoId: promo.id,
+                    quotaDate,
+                    OR: [
+                        { visitorKeyHash: input.visitorKeyHash },
+                        { nameHash },
+                        { phoneHash },
+                        { deviceKeyHash: input.deviceKeyHash },
+                        ...(ipHash ? [{ ipHash }] : []),
+                    ],
                 },
             });
 
             if (priorClaim) {
-                return {
-                    status: "CLAIMED",
-                    alreadyClaimed: true,
-                };
+                return { status: "DUPLICATE" };
             }
 
             await tx.promoClaim.create({
@@ -98,6 +132,10 @@ export async function claimDailyPromo(input: {
                     promoId: promo.id,
                     quotaDate,
                     visitorKeyHash: input.visitorKeyHash,
+                    nameHash,
+                    phoneHash,
+                    ipHash,
+                    deviceKeyHash: input.deviceKeyHash,
                 },
             });
 
@@ -114,20 +152,21 @@ export async function claimDailyPromo(input: {
                 select: { id: true },
             });
             if (!promo) return { status: "NOT_FOUND" };
-            const priorClaim = await prisma.promoClaim.findUnique({
+            const priorClaim = await prisma.promoClaim.findFirst({
                 where: {
-                    promoId_quotaDate_visitorKeyHash: {
-                        promoId: promo.id,
-                        quotaDate,
-                        visitorKeyHash: input.visitorKeyHash,
-                    },
+                    promoId: promo.id,
+                    quotaDate,
+                    OR: [
+                        { visitorKeyHash: input.visitorKeyHash },
+                        { nameHash },
+                        { phoneHash },
+                        { deviceKeyHash: input.deviceKeyHash },
+                        ...(ipHash ? [{ ipHash }] : []),
+                    ],
                 },
             });
             if (priorClaim) {
-                return {
-                    status: "CLAIMED",
-                    alreadyClaimed: true,
-                };
+                return { status: "DUPLICATE" };
             }
         }
         throw error;

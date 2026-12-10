@@ -1187,12 +1187,22 @@ model PromoClaim {
   promoId         Int
   quotaDate       DateTime @db.Date
   visitorKeyHash  String   @db.Char(64)
+  // Per-day HMACs let the claim endpoint enforce one claim per supplied
+  // name/phone, trusted client IP, and first-party browser device.
+  nameHash        String?  @db.Char(64)
+  phoneHash       String?  @db.Char(64)
+  ipHash          String?  @db.Char(64)
+  deviceKeyHash   String?  @db.Char(64)
   checkoutOrderId Int?     @unique
   claimedAt       DateTime @default(now())
 
   promo PromoLanding @relation(fields: [promoId], references: [id], onDelete: Cascade)
 
   @@unique([promoId, quotaDate, visitorKeyHash])
+  @@unique([promoId, quotaDate, nameHash])
+  @@unique([promoId, quotaDate, phoneHash])
+  @@unique([promoId, quotaDate, ipHash])
+  @@unique([promoId, quotaDate, deviceKeyHash])
   @@index([promoId, quotaDate])
   @@map("promoclaim")
 }
