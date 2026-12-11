@@ -16,7 +16,13 @@ import {
     resolveBatchPrices,
     resolveOrderCampaignId,
 } from "./marketing/batch-pricing";
-import { promoClaimIdentityHashes, promoQuotaDate } from "./promo-claim";
+import {
+    normalizePromoAddress,
+    normalizePromoName,
+    normalizePromoPhone,
+    promoClaimIdentityHashes,
+    promoQuotaDate,
+} from "./promo-claim";
 import {
     calculateShippingDiscount,
     reserveShippingDiscountUsage,
@@ -307,6 +313,7 @@ async function bindPromoClaimToOrder(
         orderId: number;
         recipientName: string;
         phone: string;
+        address: string;
         ip: string | null;
         deviceKey: string | null;
     }
@@ -326,18 +333,18 @@ async function bindPromoClaimToOrder(
     const hashes = promoClaimIdentityHashes({
         name: input.recipientName,
         phone: input.phone,
+        address: input.address,
         ip: input.ip,
         deviceKey: input.deviceKey,
-        quotaDate: input.quotaDate,
     });
     const duplicate = await tx.promoClaim.findFirst({
         where: {
             promoId: input.promoId,
-            quotaDate: input.quotaDate,
             id: { not: claim.id },
             OR: [
                 { nameHash: hashes.nameHash },
                 { phoneHash: hashes.phoneHash },
+                { addressHash: hashes.addressHash },
                 ...(hashes.ipHash ? [{ ipHash: hashes.ipHash }] : []),
                 ...(hashes.deviceKeyHash ? [{ deviceKeyHash: hashes.deviceKeyHash }] : []),
             ],
@@ -345,7 +352,44 @@ async function bindPromoClaimToOrder(
         select: { id: true },
     });
     if (duplicate) {
-        throw new Error("Promo ini hanya bisa dipakai satu kali per hari untuk nama, nomor telepon, IP, atau perangkat yang sama.");
+        throw new Error("Promo ini hanya bisa dipakai satu kali selama masa promo untuk nama, nomor telepon, alamat, IP, atau perangkat yang sama.");
+    }
+
+    // Older claims may predate identity hashes. Follow their linked orders
+    // and compare the checkout fields so existing redemptions still count.
+    const olderClaims = await tx.promoClaim.findMany({
+        where: { promoId: input.promoId, id: { not: claim.id }, checkoutOrderId: { not: null } },
+        select: { checkoutOrderId: true },
+    });
+    const olderOrderIds = olderClaims
+        .map((row) => row.checkoutOrderId)
+        .filter((id): id is number => id !== null);
+    if (olderOrderIds.length > 0) {
+        const previousOrders = await tx.order.findMany({
+            where: { id: { in: olderOrderIds } },
+            select: {
+                recipientName: true,
+                phone: true,
+                address: true,
+                district: true,
+                city: true,
+                province: true,
+                postalCode: true,
+                clientIp: true,
+            },
+        });
+        const currentName = normalizePromoName(input.recipientName);
+        const currentPhone = normalizePromoPhone(input.phone);
+        const currentAddress = normalizePromoAddress(input.address);
+        const legacyMatch = previousOrders.some((order) =>
+            normalizePromoName(order.recipientName) === currentName ||
+            normalizePromoPhone(order.phone) === currentPhone ||
+            normalizePromoAddress([order.address, order.district, order.city, order.province, order.postalCode].filter(Boolean).join(" ")) === currentAddress ||
+            Boolean(input.ip && order.clientIp && order.clientIp === input.ip)
+        );
+        if (legacyMatch) {
+            throw new Error("Promo ini sudah pernah digunakan untuk nama, nomor telepon, alamat, atau IP yang sama selama masa promo.");
+        }
     }
 
     try {
@@ -358,7 +402,7 @@ async function bindPromoClaimToOrder(
         }
     } catch (error) {
         if ((error as { code?: string })?.code === "P2002") {
-            throw new Error("Promo ini hanya bisa dipakai satu kali per hari untuk nama, nomor telepon, IP, atau perangkat yang sama.");
+            throw new Error("Promo ini hanya bisa dipakai satu kali selama masa promo untuk nama, nomor telepon, alamat, IP, atau perangkat yang sama.");
         }
         throw error;
     }
@@ -2836,6 +2880,7 @@ export async function createCheckoutOrder(
                     orderId: order.id,
                     recipientName: address.recipientName,
                     phone: address.phone,
+                    address: [address.address, address.district, address.city, address.province, address.postalCode].filter(Boolean).join(" "),
                     ip: input.promoClaimIp ?? null,
                     deviceKey: input.promoClaimDeviceKey ?? null,
                 });
@@ -2877,6 +2922,7 @@ export async function createCheckoutOrder(
                         orderId: order.id,
                         recipientName: address.recipientName,
                         phone: address.phone,
+                        address: [address.address, address.district, address.city, address.province, address.postalCode].filter(Boolean).join(" "),
                         ip: input.promoClaimIp ?? null,
                         deviceKey: input.promoClaimDeviceKey ?? null,
                     });

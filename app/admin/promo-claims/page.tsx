@@ -1,8 +1,8 @@
 "use client";
 
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { FiGift, FiExternalLink, FiPlus, FiRefreshCw } from "react-icons/fi";
+import { FiGift, FiExternalLink, FiPlus, FiRefreshCw, FiSearch, FiChevronLeft, FiChevronRight } from "react-icons/fi";
 
 type Product = {
     id: number;
@@ -27,6 +27,31 @@ type Promo = {
     startAt: string;
     endAt: string;
     isActive: boolean;
+};
+type Redemption = {
+    id: number;
+    promo: { title: string; slug: string };
+    claimedAt: string;
+    quotaDate: string;
+    deviceKey: string | null;
+    order: {
+        id: number;
+        orderNumber: string;
+        recipientName: string;
+        phone: string;
+        address: string;
+        province: string | null;
+        city: string | null;
+        district: string | null;
+        postalCode: string | null;
+        clientIp: string | null;
+        clientUserAgent: string | null;
+        createdAt: string;
+        total: string | number;
+        paymentMethod: string;
+        paymentStatus: string;
+        status: string;
+    } | null;
 };
 
 type FormState = {
@@ -83,6 +108,34 @@ function readableDate(value: string) {
     });
 }
 
+function deviceDescription(userAgent: string | null) {
+    if (!userAgent) return "Info perangkat tidak tercatat";
+    const android = userAgent.match(/Android\s[\d.]+;\s*([^;)]+)/i)?.[1]?.trim();
+    const platform = android
+        ? `Android · ${android}`
+        : /iPad/i.test(userAgent)
+          ? "iPad · iPadOS"
+          : /iPhone|iPod/i.test(userAgent)
+            ? "iPhone · iOS (model tidak diberikan browser)"
+            : /Windows/i.test(userAgent)
+              ? "Windows"
+              : /Macintosh|Mac OS/i.test(userAgent)
+                ? "Mac"
+                : /Linux/i.test(userAgent)
+                  ? "Linux"
+                  : "Perangkat tidak dikenali";
+    const browser = /Edg\//i.test(userAgent)
+        ? "Edge"
+        : /Firefox\//i.test(userAgent)
+          ? "Firefox"
+          : /Chrome\//i.test(userAgent)
+            ? "Chrome"
+            : /Safari\//i.test(userAgent)
+              ? "Safari"
+              : "Browser lain";
+    return `${platform} · ${browser}`;
+}
+
 export default function PromoClaimsAdminPage() {
     const [items, setItems] = useState<Promo[]>([]);
     const [products, setProducts] = useState<Product[]>([]);
@@ -92,6 +145,12 @@ export default function PromoClaimsAdminPage() {
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState("");
     const [success, setSuccess] = useState("");
+    const [redemptions, setRedemptions] = useState<Redemption[]>([]);
+    const [redemptionPage, setRedemptionPage] = useState(1);
+    const [redemptionSearch, setRedemptionSearch] = useState("");
+    const [redemptionTotal, setRedemptionTotal] = useState(0);
+    const [redemptionsLoading, setRedemptionsLoading] = useState(true);
+    const [redemptionsError, setRedemptionsError] = useState("");
 
     async function loadData() {
         setLoading(true);
@@ -123,6 +182,28 @@ export default function PromoClaimsAdminPage() {
     useEffect(() => {
         void loadData();
     }, []);
+
+    const loadRedemptions = useCallback(async () => {
+        setRedemptionsLoading(true);
+        setRedemptionsError("");
+        try {
+            const params = new URLSearchParams({ page: String(redemptionPage) });
+            if (redemptionSearch.trim()) params.set("q", redemptionSearch.trim());
+            const response = await fetch(`/api/admin/promo-claims/redemptions?${params}`, { cache: "no-store" });
+            const result = await response.json();
+            if (!response.ok || !result.success) throw new Error(result.message || "Gagal memuat penukaran promo.");
+            setRedemptions(result.data ?? []);
+            setRedemptionTotal(result.pagination?.total ?? 0);
+        } catch (cause) {
+            setRedemptionsError(cause instanceof Error ? cause.message : "Gagal memuat penukaran promo.");
+        } finally {
+            setRedemptionsLoading(false);
+        }
+    }, [redemptionPage, redemptionSearch]);
+
+    useEffect(() => {
+        void loadRedemptions();
+    }, [loadRedemptions]);
 
     function editPromo(item: Promo) {
         setEditingId(item.id);
@@ -317,6 +398,82 @@ export default function PromoClaimsAdminPage() {
                             ))}
                         </div>
                     )}
+                </section>
+
+                <section className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+                    <div className="flex flex-col gap-3 border-b border-gray-100 p-5 md:flex-row md:items-center md:justify-between">
+                        <div>
+                            <h2 className="font-semibold text-gray-900">Riwayat penukaran & identitas checkout</h2>
+                            <p className="mt-1 text-xs text-gray-500">{redemptionTotal.toLocaleString("id-ID")} pesanan promo. Data ini hanya tersedia untuk admin.</p>
+                        </div>
+                        <div className="flex gap-2">
+                            <label className="flex h-10 min-w-64 items-center gap-2 rounded-lg border border-gray-300 px-3 text-gray-400">
+                                <FiSearch />
+                                <input value={redemptionSearch} onChange={(event) => { setRedemptionSearch(event.target.value); setRedemptionPage(1); }} className="min-w-0 flex-1 text-sm text-gray-800 outline-none" placeholder="Cari nama, telepon, alamat, IP..." />
+                            </label>
+                            <button type="button" onClick={() => void loadRedemptions()} className="rounded-lg border p-2 text-gray-600" aria-label="Muat ulang riwayat promo"><FiRefreshCw /></button>
+                        </div>
+                    </div>
+                    <p className="border-b border-gray-100 bg-amber-50 px-5 py-2 text-xs text-amber-900">
+                        Info perangkat berasal dari user-agent browser. Android kadang mengirim tipe/model; iPhone biasanya hanya menyebut iPhone, bukan model pastinya. ID perangkat adalah hash untuk membantu mencocokkan browser yang sama.
+                    </p>
+                    {redemptionsError && <div className="m-5 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{redemptionsError}</div>}
+                    {redemptionsLoading ? <div className="p-8 text-center text-sm text-gray-500">Memuat riwayat penukaran...</div> : redemptions.length === 0 ? <div className="p-8 text-center text-sm text-gray-500">Tidak ada pesanan promo yang cocok.</div> : (
+                        <div className="overflow-x-auto">
+                            <table className="min-w-[1150px] w-full text-left text-sm">
+                                <thead className="bg-gray-50 text-xs uppercase tracking-wide text-gray-500">
+                                    <tr>
+                                        <th className="px-4 py-3">Waktu / Promo</th>
+                                        <th className="px-4 py-3">Pelanggan</th>
+                                        <th className="px-4 py-3">Alamat</th>
+                                        <th className="px-4 py-3">IP internet</th>
+                                        <th className="px-4 py-3">Handphone / perangkat</th>
+                                        <th className="px-4 py-3">Pesanan</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-gray-100">
+                                    {redemptions.map((redemption) => {
+                                        const order = redemption.order;
+                                        const fullAddress = order ? [order.address, order.district, order.city, order.province, order.postalCode].filter(Boolean).join(", ") : "Data pesanan tidak ditemukan";
+                                        return (
+                                            <tr key={redemption.id} className="align-top">
+                                                <td className="px-4 py-4">
+                                                    <p className="font-medium text-gray-900">{readableDate(redemption.claimedAt)}</p>
+                                                    <p className="mt-1 text-gray-700">{redemption.promo.title}</p>
+                                                    <p className="text-xs text-gray-400">/{redemption.promo.slug}</p>
+                                                </td>
+                                                <td className="px-4 py-4">
+                                                    <p className="font-semibold text-gray-900">{order?.recipientName ?? "—"}</p>
+                                                    <p className="mt-1 text-gray-600">{order?.phone ?? "—"}</p>
+                                                </td>
+                                                <td className="max-w-64 whitespace-normal px-4 py-4 text-gray-600">{fullAddress}</td>
+                                                <td className="px-4 py-4 font-mono text-xs text-gray-700">{order?.clientIp ?? "Tidak tercatat"}</td>
+                                                <td className="max-w-72 px-4 py-4">
+                                                    <p className="font-medium text-gray-800" title={order?.clientUserAgent ?? undefined}>{deviceDescription(order?.clientUserAgent ?? null)}</p>
+                                                    <p className="mt-1 text-xs text-gray-500">ID browser: {redemption.deviceKey ?? "tidak tercatat"}</p>
+                                                    {order?.clientUserAgent && <p className="mt-1 max-w-72 truncate text-[11px] text-gray-400" title={order.clientUserAgent}>{order.clientUserAgent}</p>}
+                                                </td>
+                                                <td className="px-4 py-4">
+                                                    {order ? <>
+                                                        <p className="font-semibold text-gray-900">{order.orderNumber}</p>
+                                                        <p className="mt-1 text-xs text-gray-500">Rp {Number(order.total).toLocaleString("id-ID")} · {order.paymentMethod} / {order.paymentStatus}</p>
+                                                        <p className="text-xs text-gray-500">{order.status}</p>
+                                                    </> : "—"}
+                                                </td>
+                                            </tr>
+                                        );
+                                    })}
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
+                    <div className="flex items-center justify-between border-t border-gray-100 px-5 py-3 text-sm text-gray-600">
+                        <span>Halaman {redemptionPage} dari {Math.max(1, Math.ceil(redemptionTotal / 25))}</span>
+                        <div className="flex gap-2">
+                            <button type="button" disabled={redemptionPage <= 1 || redemptionsLoading} onClick={() => setRedemptionPage((page) => Math.max(1, page - 1))} className="rounded-lg border p-2 disabled:opacity-40" aria-label="Halaman sebelumnya"><FiChevronLeft /></button>
+                            <button type="button" disabled={redemptionPage >= Math.ceil(redemptionTotal / 25) || redemptionsLoading} onClick={() => setRedemptionPage((page) => page + 1)} className="rounded-lg border p-2 disabled:opacity-40" aria-label="Halaman berikutnya"><FiChevronRight /></button>
+                        </div>
+                    </div>
                 </section>
             </div>
         </div>

@@ -757,7 +757,7 @@ export async function POST(request: Request) {
             );
         }
 
-        if (error instanceof Error && error.message.startsWith("Promo ini hanya bisa dipakai satu kali")) {
+        if (error instanceof Error && error.message.startsWith("Promo ini")) {
             return NextResponse.json({ success: false, message: error.message }, { status: 409 });
         }
 

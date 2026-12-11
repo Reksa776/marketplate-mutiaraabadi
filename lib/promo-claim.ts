@@ -40,31 +40,39 @@ export function normalizePromoPhone(value: unknown): string | null {
     return digits.length >= 8 && digits.length <= 15 ? digits : null;
 }
 
+export function normalizePromoAddress(value: unknown): string | null {
+    if (typeof value !== "string") return null;
+    const normalized = value.normalize("NFKC").toLocaleLowerCase("id-ID")
+        .replace(/[^\p{L}\p{N}]+/gu, " ").trim().replace(/\s+/g, " ");
+    return normalized.length >= 8 && normalized.length <= 1000 ? normalized : null;
+}
+
 export function promoClaimIdentityHashes(input: {
     name: unknown;
     phone: unknown;
+    address: unknown;
     ip: string | null;
     deviceKey: string | null;
-    quotaDate: Date;
 }) {
     const name = normalizePromoName(input.name);
     const phone = normalizePromoPhone(input.phone);
-    if (!name || !phone) {
-        throw new Error("Nama penerima dan nomor telepon checkout wajib diisi untuk menggunakan promo.");
+    const address = normalizePromoAddress(input.address);
+    if (!name || !phone || !address) {
+        throw new Error("Nama penerima, nomor telepon, dan alamat checkout wajib diisi untuk menggunakan promo.");
     }
     return {
-        nameHash: hashDailyPromoIdentity(name, input.quotaDate),
-        phoneHash: hashDailyPromoIdentity(phone, input.quotaDate),
-        ipHash: input.ip ? hashDailyPromoIdentity(input.ip, input.quotaDate) : null,
-        deviceKeyHash: input.deviceKey ? hashDailyPromoIdentity(input.deviceKey, input.quotaDate) : null,
+        nameHash: hashPromoIdentity(name),
+        phoneHash: hashPromoIdentity(phone),
+        addressHash: hashPromoIdentity(address),
+        ipHash: input.ip ? hashPromoIdentity(input.ip) : null,
+        deviceKeyHash: input.deviceKey ? hashPromoIdentity(input.deviceKey) : null,
     };
 }
 
-function hashDailyPromoIdentity(value: string, quotaDate: Date): string {
+function hashPromoIdentity(value: string): string {
     const secret = process.env.AUTH_SECRET;
     if (!secret) throw new Error("AUTH_SECRET harus diatur untuk mengaktifkan pembatasan promo.");
-    const date = quotaDate.toISOString().slice(0, 10);
-    return createHmac("sha256", secret).update(`${date}:${value}`).digest("hex");
+    return createHmac("sha256", secret).update(value).digest("hex");
 }
 
 export function promoVisitorHashFromCookieValue(value: string | null | undefined): string | null {

@@ -702,7 +702,7 @@ export async function POST(
             );
         }
 
-        if (error instanceof Error && error.message.startsWith("Promo ini hanya bisa dipakai satu kali")) {
+        if (error instanceof Error && error.message.startsWith("Promo ini")) {
             return jsonError(error.message, 409);
         }
 
